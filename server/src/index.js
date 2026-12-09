@@ -1,0 +1,179 @@
+import 'dotenv/config';
+import http from 'http';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import morgan from 'morgan';
+import rateLimit from 'express-rate-limit';
+import { Server as SocketIOServer } from 'socket.io';
+import jwt from 'jsonwebtoken';
+
+import { connectDatabase, getDbMode } from './config/db.js';
+import { ensureSeedData } from './seeds/seedData.js';
+import { setSocketIO } from './utils/realtime.js';
+import { User } from './models/index.js';
+import { requestCycleMiddleware } from './middleware/requestCycle.js';
+   
+import authRoutes from './routes/auth.js';
+import monitorRoutes from './routes/monitor.js';
+import taskRoutes from './routes/tasks.js';
+import sessionRoutes from './routes/sessions.js';
+import workspaceRoutes from './routes/workspace.js';
+import intelligenceRoutes from './routes/intelligence.js';
+
+const app = express();
+app.set('trust proxy', 1);
+const server = http.createServer(app);
+
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((s) => s.trim());
+
+if (!process.env.VERCEL) {
+  const io = new SocketIOServer(server, {
+    cors: {
+      origin: allowedOrigins,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+      credentials: true,
+    },
+  });
+
+  setSocketIO(io);
+
+  io.on('connection', (socket) => {
+    const token = socket.handshake.auth?.token;
+    let userId = null;
+
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'taskflow_dev_secret');
+        userId = decoded.sub;
+        socket.join(`user:${userId}`);
+      } catch {
+        // Unauthenticated socket
+      }
+    }
+
+    socket.on('presence:heartbeat', async () => {
+      if (!userId) return;
+      await User.findByIdAndUpdate(userId, { lastHeartbeatAt: new Date() }).catch(() => {});
+    });
+
+    socket.on('disconnect', () => {});
+  });
+}
+
+// Security & middleware
+app.use(helmet({ crossOriginResourcePolicy: false }));
+app.use(
+  cors({
+    origin: process.env.VERCEL ? true : allowedOrigins,
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '1mb' }));
+app.use(requestCycleMiddleware);
+app.use(morgan('dev'));
+
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.use('/api', apiLimiter);
+
+// Ensure DB connection + one-time seed on serverless cold starts
+let initialized = false;
+export async function ensureAppReady() {
+  await connectDatabase();
+  if (!initialized) {
+    const seedResult = await ensureSeedData();
+    console.log('[Bootstrap] Seed check:', seedResult);
+    initialized = true;
+  }
+}
+
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health' && !process.env.MONGODB_URI && process.env.VERCEL) {
+    return next();
+  }
+  try {
+    await ensureAppReady();
+    next();
+  } catch (err) {
+    res.status(503).json({
+      error: err.message || 'Database connection unavailable',
+    });
+  }
+});
+
+// Root & Health endpoints
+app.get(['/', '/api'], (_req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'TaskFlow API',
+    version: '1.0.0',
+    dbMode: getDbMode(),
+    endpoints: {
+      health: '/api/health',
+      demoAccounts: '/api/auth/demo-accounts',
+      auth: '/api/auth',
+      monitor: '/api/monitor/live',
+      analytics: '/api/monitor/analytics',
+      tasks: '/api/tasks',
+      sessions: '/api/sessions',
+      workspace: '/api/workspace/bootstrap',
+      intelligence: '/api/intelligence/brief',
+    },
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: process.env.VERCEL && !process.env.MONGODB_URI ? 'needs_mongodb_uri' : 'ok',
+    service: 'taskflow-api',
+    dbMode: getDbMode(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Mount API routes
+app.use('/api/auth', authRoutes);
+app.use('/api/monitor', monitorRoutes);
+app.use('/api/tasks', taskRoutes);
+app.use('/api/sessions', sessionRoutes);
+app.use('/api/workspace', workspaceRoutes);
+app.use('/api/intelligence', intelligenceRoutes);
+
+// 404 handler
+app.use('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
+// Global error handler
+app.use((err, _req, res, _next) => {
+  console.error('[API Error]', err);
+  res.status(err.status || 500).json({
+    error: err.message || 'Internal server error',
+  });
+});
+
+const PORT = Number(process.env.PORT) || 5000;
+
+if (!process.env.VERCEL) {
+  ensureAppReady()
+    .then(() => {
+      server.listen(PORT, '0.0.0.0', () => {
+        console.log(`[TaskFlow API] Listening on http://0.0.0.0:${PORT} (DB: ${getDbMode()})`);
+      });
+    })
+    .catch((err) => {
+      console.error('[Fatal] Failed to start TaskFlow backend:', err);
+      process.exit(1);
+    });
+}
+
+export { app };
+export default app;
