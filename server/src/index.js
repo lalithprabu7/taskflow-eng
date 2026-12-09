@@ -83,19 +83,27 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
-// Ensure DB connection + one-time seed on serverless cold starts
+// Ensure DB connection + one-time seed
 let initialized = false;
+let lastDbError = null;
+
 export async function ensureAppReady() {
-  await connectDatabase();
-  if (!initialized) {
-    const seedResult = await ensureSeedData();
-    console.log('[Bootstrap] Seed check:', seedResult);
-    initialized = true;
+  try {
+    await connectDatabase();
+    if (!initialized) {
+      const seedResult = await ensureSeedData();
+      console.log('[Bootstrap] Seed check:', seedResult);
+      initialized = true;
+    }
+    lastDbError = null;
+  } catch (err) {
+    lastDbError = err?.message || 'Database connection unavailable';
+    throw err;
   }
 }
 
 app.use('/api', async (req, res, next) => {
-  if (req.path === '/health' && !process.env.MONGODB_URI && process.env.VERCEL) {
+  if (req.path === '/health') {
     return next();
   }
   try {
@@ -115,6 +123,7 @@ app.get(['/', '/api'], (_req, res) => {
     service: 'TaskFlow API',
     version: '1.0.0',
     dbMode: getDbMode(),
+    dbReady: initialized,
     endpoints: {
       health: '/api/health',
       demoAccounts: '/api/auth/demo-accounts',
@@ -131,10 +140,19 @@ app.get(['/', '/api'], (_req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
+  const status = !process.env.MONGODB_URI && (process.env.VERCEL || process.env.NODE_ENV === 'production')
+    ? 'needs_mongodb_uri'
+    : lastDbError
+    ? 'db_error'
+    : initialized
+    ? 'ok'
+    : 'starting';
+
   res.json({
-    status: process.env.VERCEL && !process.env.MONGODB_URI ? 'needs_mongodb_uri' : 'ok',
+    status,
     service: 'taskflow-api',
     dbMode: getDbMode(),
+    ...(lastDbError ? { dbError: lastDbError } : {}),
     timestamp: new Date().toISOString(),
   });
 });
@@ -163,16 +181,16 @@ app.use((err, _req, res, _next) => {
 const PORT = Number(process.env.PORT) || 5000;
 
 if (!process.env.VERCEL) {
-  ensureAppReady()
-    .then(() => {
-      server.listen(PORT, '0.0.0.0', () => {
-        console.log(`[TaskFlow API] Listening on http://0.0.0.0:${PORT} (DB: ${getDbMode()})`);
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[TaskFlow API] Listening on http://0.0.0.0:${PORT}`);
+    ensureAppReady()
+      .then(() => {
+        console.log(`[TaskFlow API] Database ready (${getDbMode()})`);
+      })
+      .catch((err) => {
+        console.error('[DB Warmup Warning] API listening, waiting for MongoDB:', err.message);
       });
-    })
-    .catch((err) => {
-      console.error('[Fatal] Failed to start TaskFlow backend:', err);
-      process.exit(1);
-    });
+  });
 }
 
 export { app };
