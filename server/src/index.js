@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import http from 'http';
+import crypto from 'crypto';
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
@@ -11,6 +13,8 @@ import jwt from 'jsonwebtoken';
 import { connectDatabase, getDbMode } from './config/db.js';
 import { ensureSeedData } from './seeds/seedData.js';
 import { setSocketIO } from './utils/realtime.js';
+import { ensureDefaultWorkspaceAndBackfill } from './utils/workspaceScope.js';
+import { getCacheStats } from './utils/cache.js';
 import { User } from './models/index.js';
 import { requestCycleMiddleware } from './middleware/requestCycle.js';
    
@@ -40,7 +44,7 @@ if (!process.env.VERCEL) {
 
   setSocketIO(io);
 
-  io.on('connection', (socket) => {
+  io.on('connection', async (socket) => {
     const token = socket.handshake.auth?.token;
     let userId = null;
 
@@ -49,6 +53,10 @@ if (!process.env.VERCEL) {
         const decoded = jwt.verify(token, process.env.JWT_SECRET || 'taskflow_dev_secret');
         userId = decoded.sub;
         socket.join(`user:${userId}`);
+        const wsUser = await User.findById(userId).select('workspaceId').lean();
+        if (wsUser?.workspaceId) {
+          socket.join(`workspace:${wsUser.workspaceId.toString()}`);
+        }
       } catch {
         // Unauthenticated socket
       }
@@ -63,7 +71,8 @@ if (!process.env.VERCEL) {
   });
 }
 
-// Security & middleware
+// Security, compression & middleware
+app.use(compression());
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(
   cors({
@@ -75,13 +84,31 @@ app.use(express.json({ limit: '1mb' }));
 app.use(requestCycleMiddleware);
 app.use(morgan('dev'));
 
+// Multi-user NAT-friendly rate limiters (key authenticated requests by bearer token hash)
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 1000,
+  max: 6000,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: (req) => {
+    const auth = req.headers.authorization;
+    if (auth && auth.startsWith('Bearer ')) {
+      return `tok:${crypto.createHash('sha256').update(auth).digest('hex').slice(0, 16)}`;
+    }
+    return req.ip || 'anonymous';
+  },
 });
 app.use('/api', apiLimiter);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 80,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts. Please wait a few minutes.' },
+});
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
 
 // Ensure DB connection + one-time seed
 let initialized = false;
@@ -92,7 +119,8 @@ export async function ensureAppReady() {
     await connectDatabase();
     if (!initialized) {
       const seedResult = await ensureSeedData();
-      console.log('[Bootstrap] Seed check:', seedResult);
+      const defaultWs = await ensureDefaultWorkspaceAndBackfill();
+      console.log('[Bootstrap] Seed check:', seedResult, '| Workspace:', defaultWs?.inviteCode);
       initialized = true;
     }
     lastDbError = null;
@@ -152,6 +180,7 @@ app.get('/api/health', (_req, res) => {
     status,
     service: 'taskflow-api',
     dbMode: getDbMode(),
+    cache: getCacheStats(),
     ...(lastDbError ? { dbError: lastDbError } : {}),
     timestamp: new Date().toISOString(),
   });

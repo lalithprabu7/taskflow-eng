@@ -17,8 +17,31 @@ export interface TaskRef {
   loggedMinutes?: number;
 }
 
+export interface Workspace {
+  _id: string;
+  name: string;
+  slug: string;
+  inviteCode: string;
+  description?: string;
+  plan: 'starter' | 'startup' | 'enterprise';
+  maxSeats: number;
+  memberCount?: number;
+}
+
+export interface DirectoryResponse {
+  members: User[];
+  workspace: Workspace | null;
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    pages: number;
+  };
+}
+
 export interface User {
   _id: string;
+  workspaceId?: string | null;
   name: string;
   email: string;
   role: UserRole;

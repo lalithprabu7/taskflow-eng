@@ -43,6 +43,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'nav-analytics', label: 'Go to Velocity & Load Analytics', shortcut: '5', run: () => onNavigate('analytics') },
       { id: 'nav-repos', label: 'Go to Repo Tracker & Git Sync', shortcut: '6', run: () => onNavigate('repos') },
       { id: 'nav-copilot', label: 'Open AI Copilot & Delivery Risk Radar', shortcut: '7', run: () => onNavigate('copilot') },
+    { id: 'nav-team', label: 'Go to Team Directory & 100-User Org', shortcut: '8', run: () => onNavigate('team') },
     ],
     [onNavigate, onOpenCreateTask]
   );

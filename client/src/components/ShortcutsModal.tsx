@@ -16,6 +16,7 @@ const SHORTCUTS = [
   { keys: ['5'], desc: 'Switch to Velocity & Load Analytics' },
   { keys: ['6'], desc: 'Switch to Repo Tracker & Git Sync' },
   { keys: ['7'], desc: 'Open AI Copilot & Risk Radar' },
+  { keys: ['8'], desc: 'Open Team Directory & Org Settings' },
   { keys: ['Z'], desc: 'Toggle VisionOS Zen Focus Theatre' },
   { keys: ['C'], desc: 'Create New Engineering Ticket' },
   { keys: ['B'], desc: 'Collapse / Expand Floating Sidebar' },

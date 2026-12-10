@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Square,
   Sun,
   Wifi,
@@ -31,6 +32,7 @@ interface TopBarProps {
   onInspectActiveTask?: () => void;
   onOpenZenFocus?: () => void;
   onOpenShortcuts?: () => void;
+  onOpenSettings?: () => void;
   onChangePresence: (status: PresenceStatus) => void;
   onStopFocusTimer: () => void;
   onQuickSwitchRole: (email: string) => void;
@@ -51,6 +53,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onInspectActiveTask,
   onOpenZenFocus,
   onOpenShortcuts,
+  onOpenSettings,
   onChangePresence,
   onStopFocusTimer,
   onQuickSwitchRole,
@@ -251,6 +254,18 @@ export const TopBar: React.FC<TopBarProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>{t.newTask}</span>
             </button>
+
+            {/* Settings */}
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="Profile & workspace settings"
+                className="p-2 rounded-full bg-white dark:bg-[#1C1C1E] hover:bg-black/[0.04] dark:hover:bg-[#2C2C2E] border border-black/[0.08] dark:border-white/[0.12] text-[#6E6E73] dark:text-[#A1A1A6] shadow-2xs transition-colors cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             {/* Logout */}
             <button

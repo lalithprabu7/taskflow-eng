@@ -10,8 +10,11 @@ export function getSocketIO() {
   return ioInstance;
 }
 
-export function emitRealtime(event, payload) {
-  if (ioInstance) {
+export function emitRealtime(event, payload, workspaceId = null) {
+  if (!ioInstance) return;
+  if (workspaceId) {
+    ioInstance.to(`workspace:${workspaceId.toString()}`).emit(event, payload);
+  } else {
     ioInstance.emit(event, payload);
   }
 }
@@ -25,7 +28,9 @@ export async function recordActivity({
   metadata = {},
 }) {
   try {
+    const workspaceId = actor?.workspaceId || null;
     const entry = await ActivityLog.create({
+      workspaceId,
       actorId: actor._id,
       actorName: actor.name,
       actorRole: actor.role,
@@ -35,7 +40,7 @@ export async function recordActivity({
       summary,
       metadata,
     });
-    emitRealtime('activity:new', entry);
+    emitRealtime('activity:new', entry, workspaceId);
     return entry;
   } catch (err) {
     console.error('[Activity] Failed to log activity:', err.message);

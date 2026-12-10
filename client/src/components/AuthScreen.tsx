@@ -18,14 +18,15 @@ import {
   User as UserIcon,
   Zap,
 } from 'lucide-react';
+import { Building2, } from 'lucide-react';
 import { api } from '../lib/api';
 import { getInitials, PRESENCE_META } from '../lib/format';
 import { AppLang, UI_COPY } from '../lib/i18n';
-import { PresenceStatus, User } from '../types';
+import { PresenceStatus, User, Workspace } from '../types';
 import { SpotlightCard } from './SpotlightCard';
 
 interface AuthScreenProps {
-  onAuthenticated: (token: string, user: User) => void;
+  onAuthenticated: (token: string, user: User, workspace?: Workspace | null) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   lang: AppLang;
@@ -57,6 +58,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [password, setPassword] = useState('TaskFlow@2026');
   const [role, setRole] = useState<'team_lead' | 'engineer' | 'qa' | 'devops'>('engineer');
   const [department, setDepartment] = useState('Backend');
+  const [workspaceMode, setWorkspaceMode] = useState<'join' | 'create'>('join');
+  const [inviteCode, setInviteCode] = useState('SANGAM-HQ');
+  const [workspaceName, setWorkspaceName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [demoLoadingEmail, setDemoLoadingEmail] = useState<string | null>(null);
@@ -65,6 +69,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [previewTick, setPreviewTick] = useState(2542);
 
   const t = UI_COPY[lang];
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const inviteParam = params.get('invite');
+    if (inviteParam && inviteParam.trim()) {
+      setMode('register');
+      setWorkspaceMode('join');
+      setInviteCode(inviteParam.trim().toUpperCase());
+    }
+  }, []);
 
   useEffect(() => {
     const id = setInterval(() => setPreviewTick((v) => v + 1), 1000);
@@ -90,8 +104,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const res =
         mode === 'login'
           ? await api.login(email, password)
-          : await api.register({ name, email, password, role, department });
-      onAuthenticated(res.token, res.user);
+          : await api.register({
+              name,
+              email,
+              password,
+              role,
+              department,
+              workspaceMode,
+              inviteCode: workspaceMode === 'join' ? inviteCode.trim().toUpperCase() : undefined,
+              workspaceName: workspaceMode === 'create' ? workspaceName.trim() : undefined,
+            });
+      onAuthenticated(res.token, res.user, res.workspace);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
@@ -104,7 +127,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setDemoLoadingEmail(demoEmail);
     try {
       const res = await api.demoLogin(demoEmail);
-      onAuthenticated(res.token, res.user);
+      onAuthenticated(res.token, res.user, res.workspace);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Demo login failed');
     } finally {
@@ -811,6 +834,74 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           <option value="Security">Security</option>
                         </select>
                       </div>
+                    </div>
+
+                    <div className="rounded-[14px] bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#6E6E73] dark:text-[#A1A1A6]">
+                          <Building2 className="w-3.5 h-3.5 text-[#007AFF]" />
+                          Organization Workspace (250 Seats)
+                        </span>
+                        <div className="inline-flex p-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08]">
+                          <button
+                            type="button"
+                            onClick={() => setWorkspaceMode('join')}
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors cursor-pointer ${
+                              workspaceMode === 'join'
+                                ? 'bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-white shadow-2xs'
+                                : 'text-[#6E6E73] dark:text-[#A1A1A6]'
+                            }`}
+                          >
+                            Join via Invite
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWorkspaceMode('create')}
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors cursor-pointer ${
+                              workspaceMode === 'create'
+                                ? 'bg-white dark:bg-[#2C2C2E] text-[#1D1D1F] dark:text-white shadow-2xs'
+                                : 'text-[#6E6E73] dark:text-[#A1A1A6]'
+                            }`}
+                          >
+                            Create Org
+                          </button>
+                        </div>
+                      </div>
+
+                      {workspaceMode === 'join' ? (
+                        <div>
+                          <label htmlFor="auth-invite-code" className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                            Workspace Invite Code
+                          </label>
+                          <input
+                            id="auth-invite-code"
+                            name="inviteCode"
+                            type="text"
+                            required
+                            value={inviteCode}
+                            onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                            placeholder="SANGAM-HQ"
+                            className="ios-input w-full px-3 py-2 rounded-[12px] text-[13px] font-mono uppercase tracking-wider"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label htmlFor="auth-workspace-name" className="block text-[11px] font-medium text-[#6E6E73] dark:text-[#A1A1A6] mb-1">
+                            New Organization Name
+                          </label>
+                          <input
+                            id="auth-workspace-name"
+                            name="workspaceName"
+                            type="text"
+                            required
+                            minLength={2}
+                            value={workspaceName}
+                            onChange={(e) => setWorkspaceName(e.target.value)}
+                            placeholder="Acme Cloud Engineering"
+                            className="ios-input w-full px-3 py-2 rounded-[12px] text-[13px]"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <div className="rounded-[14px] bg-black/[0.03] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] p-3 space-y-2">

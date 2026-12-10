@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { WorkSession, Task, User } from '../models/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { emitRealtime, recordActivity } from '../utils/realtime.js';
+import { getWorkspaceFilter } from '../utils/workspaceScope.js';
+import { invalidateWorkspaceCache } from '../utils/cache.js';
 
 const router = express.Router();
 
@@ -53,6 +55,7 @@ router.post('/start', requireAuth, async (req, res, next) => {
     }
 
     const session = await WorkSession.create({
+      workspaceId: req.user.workspaceId || null,
       userId: req.user._id,
       taskId: task._id,
       projectId: task.projectId,
@@ -90,8 +93,9 @@ router.post('/start', requireAuth, async (req, res, next) => {
       summary: `started ${mode.replace('_', ' ')} session on ${task.issueKey} (${task.title})`,
     });
 
-    emitRealtime('monitor:update', { reason: 'session_started', userId: req.user._id });
-    emitRealtime('task:updated', { type: 'session_started', taskId: task._id });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'session_started', userId: req.user._id }, req.user.workspaceId);
+    emitRealtime('task:updated', { type: 'session_started', taskId: task._id }, req.user.workspaceId);
 
     return res.status(201).json({
       session,
@@ -146,7 +150,8 @@ router.post('/stop', requireAuth, async (req, res, next) => {
       summary: `logged ${minutesToAdd}m on ${active.taskId?.issueKey || 'task'}`,
     });
 
-    emitRealtime('monitor:update', { reason: 'session_stopped', userId: req.user._id });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'session_stopped', userId: req.user._id }, req.user.workspaceId);
     return res.json({
       stopped: true,
       durationSeconds,
@@ -162,7 +167,7 @@ router.post('/stop', requireAuth, async (req, res, next) => {
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const { userId, taskId } = req.query;
-    const filter = {};
+    const filter = { ...getWorkspaceFilter(req.user) };
     if (userId) filter.userId = userId;
     if (taskId) filter.taskId = taskId;
 

@@ -1,8 +1,19 @@
 import express from 'express';
+import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { Project, Sprint, StandupUpdate, ActivityLog, User } from '../models/index.js';
-import { requireAuth, requirePermission } from '../middleware/auth.js';
+import {
+  Project,
+  Sprint,
+  StandupUpdate,
+  ActivityLog,
+  Task,
+  User,
+  Workspace,
+} from '../models/index.js';
+import { requireAuth, requirePermission, requireRole } from '../middleware/auth.js';
 import { emitRealtime, recordActivity } from '../utils/realtime.js';
+import { generateInviteCode, getWorkspaceFilter } from '../utils/workspaceScope.js';
+import { getCached, invalidateWorkspaceCache, setCached, wsCacheKey } from '../utils/cache.js';
 
 const router = express.Router();
 
@@ -154,35 +165,48 @@ async function fetchGitHubPulse(rawUrl) {
   }
 }
 
-// GET /api/workspace/bootstrap — Initial projects, sprints, team members, standups & activities
-router.get('/bootstrap', requireAuth, async (_req, res, next) => {
+// GET /api/workspace/bootstrap — Initial workspace, projects, sprints, team members, standups & activities
+router.get('/bootstrap', requireAuth, async (req, res, next) => {
   try {
+    const wsFilter = getWorkspaceFilter(req.user);
+    const cacheKey = wsCacheKey(req.user.workspaceId, 'workspace:bootstrap');
+    const cached = getCached(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
     const todayKey = new Date().toISOString().slice(0, 10);
 
-    const [projects, sprints, users, standups, activities] = await Promise.all([
-      Project.find({ status: 'active' }).populate('leadId', 'name email role').lean(),
-      Sprint.find({}).sort({ startDate: -1 }).lean(),
-      User.find({})
+    const [workspace, projects, sprints, users, standups, activities, totalMembers] = await Promise.all([
+      req.user.workspaceId ? Workspace.findById(req.user.workspaceId).lean() : null,
+      Project.find({ ...wsFilter, status: 'active' }).populate('leadId', 'name email role').lean(),
+      Sprint.find(wsFilter).sort({ startDate: -1 }).lean(),
+      User.find(wsFilter)
         .select('name email role title department avatarColor skills capacityHoursPerWeek presenceStatus currentNote')
         .sort({ role: -1, name: 1 })
+        .limit(250)
         .lean(),
-      StandupUpdate.find({})
+      StandupUpdate.find(wsFilter)
         .populate('userId', 'name role title department avatarColor')
         .populate('linkedTaskIds', 'issueKey title status')
         .sort({ createdAt: -1 })
-        .limit(30)
+        .limit(40)
         .lean(),
-      ActivityLog.find({}).sort({ createdAt: -1 }).limit(40).lean(),
+      ActivityLog.find(wsFilter).sort({ createdAt: -1 }).limit(50).lean(),
+      User.countDocuments(wsFilter),
     ]);
 
-    return res.json({
+    const payload = {
       todayKey,
+      workspace: workspace ? { ...workspace, memberCount: totalMembers } : null,
       projects,
       sprints,
       users,
       standups,
       activities,
-    });
+    };
+    setCached(cacheKey, payload, 4000);
+    return res.json(payload);
   } catch (err) {
     next(err);
   }
@@ -208,14 +232,16 @@ router.post('/projects', requireAuth, async (req, res, next) => {
       return res.status(409).json({ error: `Project key ${parsed.data.key.toUpperCase()} already exists` });
     }
 
-    const allUsers = await User.find({}).select('_id');
+    const allUsers = await User.find(getWorkspaceFilter(req.user)).select('_id');
     const project = await Project.create({
       ...parsed.data,
+      workspaceId: req.user.workspaceId || null,
       key: parsed.data.key.toUpperCase(),
       leadId: req.user._id,
       members: allUsers.map((u) => u._id),
     });
 
+    invalidateWorkspaceCache(req.user.workspaceId);
     return res.status(201).json({ project });
   } catch (err) {
     next(err);
@@ -240,7 +266,7 @@ router.post('/projects/track-repo', requireAuth, async (req, res, next) => {
     const cleanUrl = gh ? gh.cleanUrl : parsed.data.repoUrl.trim();
     const repoPulse = await fetchGitHubPulse(cleanUrl);
 
-    const existingByUrl = await Project.findOne({ repoUrl: cleanUrl });
+    const existingByUrl = await Project.findOne({ ...getWorkspaceFilter(req.user), repoUrl: cleanUrl });
     if (existingByUrl) {
       return res.json({ project: existingByUrl, repoPulse, alreadyTracked: true });
     }
@@ -260,8 +286,9 @@ router.post('/projects/track-repo', requireAuth, async (req, res, next) => {
     }
 
     const colors = ['#007AFF', '#5856D6', '#34C759', '#AF52DE', '#FF9500', '#00C7BE'];
-    const allUsers = await User.find({}).select('_id');
+    const allUsers = await User.find(getWorkspaceFilter(req.user)).select('_id');
     const project = await Project.create({
+      workspaceId: req.user.workspaceId || null,
       key: candidateKey,
       name: parsed.data.name || repoPulse.stats?.fullName || (gh ? `${gh.owner}/${gh.repo}` : cleanUrl),
       description:
@@ -279,7 +306,8 @@ router.post('/projects/track-repo', requireAuth, async (req, res, next) => {
       action: 'project_repo_linked',
       summary: `connected repository ${project.name} (${cleanUrl}) as stream ${project.key}`,
     });
-    emitRealtime('monitor:update', { reason: 'repo_tracked', projectId: project._id });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'repo_tracked', projectId: project._id }, req.user.workspaceId);
 
     return res.status(201).json({ project, repoPulse });
   } catch (err) {
@@ -316,7 +344,8 @@ router.patch('/projects/:id', requireAuth, requirePermission('project:update'), 
       action: 'project_repo_updated',
       summary: `updated repo link for ${project.key} (${project.repoUrl || 'cleared'})`,
     });
-    emitRealtime('monitor:update', { reason: 'repo_updated', projectId: project._id });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'repo_updated', projectId: project._id }, req.user.workspaceId);
 
     return res.json({ project });
   } catch (err) {
@@ -355,6 +384,7 @@ router.post('/standups', requireAuth, async (req, res, next) => {
 
     const dateKey = new Date().toISOString().slice(0, 10);
     const standup = await StandupUpdate.create({
+      workspaceId: req.user.workspaceId || null,
       userId: req.user._id,
       dateKey,
       yesterday: parsed.data.yesterday,
@@ -375,8 +405,9 @@ router.post('/standups', requireAuth, async (req, res, next) => {
       summary: `submitted daily standup (${parsed.data.mood || 'steady'})`,
     });
 
-    emitRealtime('standup:new', populated);
-    emitRealtime('monitor:update', { reason: 'standup_posted' });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('standup:new', populated, req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'standup_posted' }, req.user.workspaceId);
 
     return res.status(201).json({ standup: populated });
   } catch (err) {
@@ -385,10 +416,278 @@ router.post('/standups', requireAuth, async (req, res, next) => {
 });
 
 // GET /api/workspace/activities
-router.get('/activities', requireAuth, async (_req, res, next) => {
+router.get('/activities', requireAuth, async (req, res, next) => {
   try {
-    const activities = await ActivityLog.find({}).sort({ createdAt: -1 }).limit(60).lean();
+    const activities = await ActivityLog.find(getWorkspaceFilter(req.user))
+      .sort({ createdAt: -1 })
+      .limit(60)
+      .lean();
     return res.json({ activities });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/workspace/directory — Paginated searchable directory for 100+ user teams
+router.get('/directory', requireAuth, async (req, res, next) => {
+  try {
+    const wsFilter = getWorkspaceFilter(req.user);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 24));
+    const search = String(req.query.search || '').trim();
+    const department = String(req.query.department || 'all');
+    const role = String(req.query.role || 'all');
+
+    const filter = { ...wsFilter };
+    if (department !== 'all') filter.department = department;
+    if (role !== 'all') filter.role = role;
+    if (search) {
+      filter.$or = [
+        { name: { $regex: search, $options: 'i' } },
+        { email: { $regex: search, $options: 'i' } },
+        { title: { $regex: search, $options: 'i' } },
+        { skills: { $regex: search, $options: 'i' } },
+      ];
+    }
+
+    const [members, total, totalWorkspaceMembers, workspace] = await Promise.all([
+      User.find(filter)
+        .select('name email role title department avatarColor skills capacityHoursPerWeek presenceStatus currentNote lastHeartbeatAt')
+        .sort({ role: -1, name: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+      User.countDocuments(wsFilter),
+      req.user.workspaceId ? Workspace.findById(req.user.workspaceId).lean() : null,
+    ]);
+
+    return res.json({
+      members,
+      workspace: workspace ? { ...workspace, memberCount: totalWorkspaceMembers } : null,
+      pagination: {
+        total,
+        page,
+        limit,
+        pages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PATCH /api/workspace/members/:id — Team Lead updates member role/department/capacity
+router.patch('/members/:id', requireAuth, requireRole('team_lead'), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      role: z.enum(['team_lead', 'engineer', 'qa', 'devops']).optional(),
+      department: z.enum(['Platform', 'Frontend', 'Backend', 'DevOps', 'QA', 'Security']).optional(),
+      capacityHoursPerWeek: z.number().int().min(5).max(80).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid member update' });
+    }
+
+    const updated = await User.findOneAndUpdate(
+      { _id: req.params.id, ...getWorkspaceFilter(req.user) },
+      parsed.data,
+      { new: true }
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Workspace member not found' });
+    }
+
+    await recordActivity({
+      actor: req.user,
+      action: 'member_updated',
+      summary: `updated ${updated.name}'s role/squad (${updated.role} · ${updated.department})`,
+    });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'member_updated' }, req.user.workspaceId);
+
+    return res.json({ member: updated.toSafeJSON() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/workspace/regenerate-invite — Rotate workspace invite code (Team Lead)
+router.post('/regenerate-invite', requireAuth, requireRole('team_lead'), async (req, res, next) => {
+  try {
+    if (!req.user.workspaceId) {
+      return res.status(400).json({ error: 'User is not linked to a workspace' });
+    }
+    const nextCode = generateInviteCode();
+    const workspace = await Workspace.findByIdAndUpdate(
+      req.user.workspaceId,
+      { inviteCode: nextCode },
+      { new: true }
+    ).lean();
+    invalidateWorkspaceCache(req.user.workspaceId);
+    return res.json({ workspace });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/workspace/simulate-scale — Populate up to 100 realistic engineers for scale verification
+router.post('/simulate-scale', requireAuth, requireRole('team_lead'), async (req, res, next) => {
+  try {
+    const wsFilter = getWorkspaceFilter(req.user);
+    const targetCount = Math.min(100, Math.max(10, Number(req.body?.targetUsers) || 100));
+    const currentCount = await User.countDocuments(wsFilter);
+
+    if (currentCount >= targetCount) {
+      return res.json({
+        createdUsers: 0,
+        createdTasks: 0,
+        totalUsers: currentCount,
+        message: `Workspace already has ${currentCount} active members`,
+      });
+    }
+
+    const toCreate = targetCount - currentCount;
+    const tamilFirst = [
+      'Aadhavan', 'Bharathi', 'Chezhian', 'Dharani', 'Ezhil', 'Gowtham', 'Harini',
+      'Iniyan', 'Janani', 'Karthikeyan', 'Lavanya', 'Madhavan', 'Nandhini', 'Oviya',
+      'Pugazh', 'Raghavan', 'Subiksha', 'Tamilarasan', 'Udhaya', 'Vaishnavi',
+    ];
+    const tamilLast = ['Sundar', 'Natarajan', 'Rajan', 'Murugan', 'Selvam', 'Krishnan', 'Pandi', 'Maran'];
+    const depts = ['Backend', 'Frontend', 'Platform', 'DevOps', 'QA', 'Security'];
+    const roles = ['engineer', 'engineer', 'engineer', 'qa', 'devops'];
+    const presences = ['deep_focus', 'active', 'in_review', 'idle', 'active'];
+    const colors = ['#007AFF', '#34C759', '#5856D6', '#FF9500', '#AF52DE', '#00C7BE'];
+    const skillPools = {
+      Backend: ['Node.js', 'MongoDB', 'Redis', 'Express'],
+      Frontend: ['React 19', 'TypeScript', 'Tailwind', 'Framer Motion'],
+      Platform: ['System Design', 'Kafka', 'gRPC', 'Go'],
+      DevOps: ['Kubernetes', 'Docker', 'Terraform', 'AWS'],
+      QA: ['Playwright', 'Vitest', 'k6', 'CI/CD'],
+      Security: ['JWT', 'OAuth2', 'RBAC', 'AppSec'],
+    };
+
+    const sharedHash = await bcrypt.hash('TaskFlow@2026', 6);
+    const batchSuffix = Date.now().toString(36).slice(-4);
+    const bulkUsers = [];
+
+    for (let i = 0; i < toCreate; i++) {
+      const idx = currentCount + i + 1;
+      const fn = tamilFirst[i % tamilFirst.length];
+      const ln = tamilLast[(i * 3) % tamilLast.length];
+      const dept = depts[i % depts.length];
+      const role = roles[i % roles.length];
+      bulkUsers.push({
+        workspaceId: req.user.workspaceId || null,
+        name: `${fn} ${ln} ${idx}`,
+        email: `eng${idx}.${batchSuffix}@scale.taskflow.dev`,
+        passwordHash: sharedHash,
+        role,
+        title: `${dept} Engineer`,
+        department: dept,
+        avatarColor: colors[i % colors.length],
+        skills: skillPools[dept],
+        capacityHoursPerWeek: 40,
+        presenceStatus: presences[i % presences.length],
+        currentNote: `Squad ${dept} sprint execution`,
+        lastHeartbeatAt: new Date(),
+      });
+    }
+
+    const insertedUsers = await User.insertMany(bulkUsers, { ordered: false });
+
+    // Seed up to 36 additional distributed sprint tickets so analytics & risk radar scale realistically
+    let createdTasks = 0;
+    const projects = await Project.find({ ...wsFilter, status: 'active' }).lean();
+    const activeSprint = await Sprint.findOne({ ...wsFilter, status: 'active' }).lean();
+    if (projects.length > 0 && insertedUsers.length > 0) {
+      const existingTasks = await Task.find(wsFilter).select('issueKey').lean();
+      let maxNum = 200;
+      for (const t of existingTasks) {
+        const n = parseInt(String(t.issueKey).split('-')[1], 10);
+        if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+      }
+
+      const taskStatuses = ['todo', 'in_progress', 'in_review', 'done', 'done'];
+      const taskPriorities = ['high', 'medium', 'medium', 'urgent', 'low'];
+      const taskCats = ['feature', 'bug', 'tech_debt', 'infra', 'security'];
+      const titles = [
+        'Optimize connection pool telemetry batching',
+        'Add index hint validation on sprint queries',
+        'Upgrade React virtualization for 100+ roster',
+        'Harden webhook HMAC replay guard',
+        'Add Redis caching on analytics summary',
+        'Automate k6 100-user load threshold test',
+      ];
+      const bulkTasks = [];
+      for (let j = 0; j < Math.min(36, insertedUsers.length); j++) {
+        const proj = projects[j % projects.length];
+        const assignee = insertedUsers[j];
+        const num = maxNum + j + 1;
+        bulkTasks.push({
+          workspaceId: req.user.workspaceId || null,
+          issueKey: `${proj.key}-${num}`,
+          title: `${titles[j % titles.length]} (#${num})`,
+          description: 'Generated multi-squad workload item for 100-user concurrency benchmark.',
+          projectId: proj._id,
+          sprintId: activeSprint?._id || null,
+          assigneeId: assignee._id,
+          reporterId: req.user._id,
+          status: taskStatuses[j % taskStatuses.length],
+          priority: taskPriorities[j % taskPriorities.length],
+          category: taskCats[j % taskCats.length],
+          storyPoints: [2, 3, 5][j % 3],
+          estimatedMinutes: 180,
+          loggedMinutes: j % 5 === 3 ? 160 : 45,
+          tags: ['scale-100', assignee.department.toLowerCase()],
+        });
+      }
+      if (bulkTasks.length > 0) {
+        const insertedTasks = await Task.insertMany(bulkTasks, { ordered: false });
+        createdTasks = insertedTasks.length;
+      }
+    }
+
+    await recordActivity({
+      actor: req.user,
+      action: 'workspace_scale_seeded',
+      summary: `provisioned ${insertedUsers.length} simulated engineers (total ${currentCount + insertedUsers.length} seats)`,
+    });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'scale_simulated' }, req.user.workspaceId);
+
+    return res.status(201).json({
+      createdUsers: insertedUsers.length,
+      createdTasks,
+      totalUsers: currentCount + insertedUsers.length,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/workspace/simulate-scale — Remove simulated @scale.taskflow.dev benchmark data
+router.delete('/simulate-scale', requireAuth, requireRole('team_lead'), async (req, res, next) => {
+  try {
+    const wsFilter = getWorkspaceFilter(req.user);
+    const scaleUsers = await User.find({ ...wsFilter, email: /@scale\.taskflow\.dev$/i }).select('_id').lean();
+    const scaleIds = scaleUsers.map((u) => u._id);
+
+    const [delTasks, delUsers] = await Promise.all([
+      Task.deleteMany({ ...wsFilter, tags: 'scale-100' }),
+      scaleIds.length > 0 ? User.deleteMany({ _id: { $in: scaleIds } }) : { deletedCount: 0 },
+    ]);
+
+    const totalUsers = await User.countDocuments(wsFilter);
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'scale_reset' }, req.user.workspaceId);
+
+    return res.json({
+      removedUsers: delUsers.deletedCount || 0,
+      removedTasks: delTasks.deletedCount || 0,
+      totalUsers,
+    });
   } catch (err) {
     next(err);
   }

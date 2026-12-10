@@ -3,118 +3,136 @@ import { z } from 'zod';
 import { User, Task, WorkSession, Sprint } from '../models/index.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { emitRealtime, recordActivity } from '../utils/realtime.js';
+import { getWorkspaceFilter } from '../utils/workspaceScope.js';
+import { getCached, invalidateWorkspaceCache, setCached, wsCacheKey } from '../utils/cache.js';
 
 const router = express.Router();
 
 // GET /api/monitor/live — Team Lead real-time cockpit ("Who is working right now")
-router.get('/live', requireAuth, async (_req, res, next) => {
+router.get('/live', requireAuth, async (req, res, next) => {
   try {
-    const now = new Date();
-    const startOfToday = new Date(now);
-    startOfToday.setHours(0, 0, 0, 0);
+    const wsFilter = getWorkspaceFilter(req.user);
+    const cacheKey = wsCacheKey(req.user.workspaceId, 'monitor:live');
+    let payload = getCached(cacheKey);
 
-    const [users, activeSessions, todaySessions, blockedTasks, allTasks] = await Promise.all([
-      User.find({})
-        .populate('currentTask', 'issueKey title status priority gitBranch prStatus projectId estimatedMinutes loggedMinutes')
-        .sort({ role: -1, name: 1 })
-        .lean(),
-      WorkSession.find({ isActive: true })
-        .populate('taskId', 'issueKey title status priority gitBranch prStatus')
-        .populate('projectId', 'key name color')
-        .lean(),
-      WorkSession.find({ startedAt: { $gte: startOfToday } }).lean(),
-      Task.find({ isBlocked: true, status: { $ne: 'done' } })
-        .populate('assigneeId', 'name email role title avatarColor')
-        .populate('projectId', 'key name color')
-        .sort({ blockedAt: -1 })
-        .lean(),
-      Task.find({}).select('assigneeId status storyPoints loggedMinutes estimatedMinutes').lean(),
-    ]);
+    if (!payload) {
+      const now = new Date();
+      const startOfToday = new Date(now);
+      startOfToday.setHours(0, 0, 0, 0);
 
-    const activeByUser = new Map(activeSessions.map((s) => [s.userId.toString(), s]));
+      const [users, activeSessions, todaySessions, blockedTasks, allTasks] = await Promise.all([
+        User.find(wsFilter)
+          .populate('currentTask', 'issueKey title status priority gitBranch prStatus projectId estimatedMinutes loggedMinutes')
+          .sort({ role: -1, name: 1 })
+          .lean(),
+        WorkSession.find({ ...wsFilter, isActive: true })
+          .populate('taskId', 'issueKey title status priority gitBranch prStatus')
+          .populate('projectId', 'key name color')
+          .lean(),
+        WorkSession.find({ ...wsFilter, startedAt: { $gte: startOfToday } }).lean(),
+        Task.find({ ...wsFilter, isBlocked: true, status: { $ne: 'done' } })
+          .populate('assigneeId', 'name email role title avatarColor')
+          .populate('projectId', 'key name color')
+          .sort({ blockedAt: -1 })
+          .limit(30)
+          .lean(),
+        Task.find(wsFilter).select('assigneeId status storyPoints loggedMinutes estimatedMinutes').lean(),
+      ]);
 
-    // Aggregate today's seconds & task load per user
-    const todaySecondsByUser = new Map();
-    for (const s of todaySessions) {
-      const uid = s.userId.toString();
-      const elapsed = s.isActive
-        ? Math.max(0, Math.floor((now.getTime() - new Date(s.startedAt).getTime()) / 1000))
-        : s.durationSeconds || 0;
-      todaySecondsByUser.set(uid, (todaySecondsByUser.get(uid) || 0) + elapsed);
-    }
+      const activeByUser = new Map(activeSessions.map((s) => [s.userId.toString(), s]));
 
-    const taskStatsByUser = new Map();
-    for (const t of allTasks) {
-      if (!t.assigneeId) continue;
-      const uid = t.assigneeId.toString();
-      const curr = taskStatsByUser.get(uid) || { total: 0, inProgress: 0, inReview: 0, blocked: 0, done: 0, points: 0 };
-      curr.total += 1;
-      curr.points += t.storyPoints || 0;
-      if (t.status === 'in_progress') curr.inProgress += 1;
-      if (t.status === 'in_review') curr.inReview += 1;
-      if (t.status === 'blocked') curr.blocked += 1;
-      if (t.status === 'done') curr.done += 1;
-      taskStatsByUser.set(uid, curr);
-    }
+      const todaySecondsByUser = new Map();
+      for (const s of todaySessions) {
+        const uid = s.userId.toString();
+        const elapsed = s.isActive
+          ? Math.max(0, Math.floor((now.getTime() - new Date(s.startedAt).getTime()) / 1000))
+          : s.durationSeconds || 0;
+        todaySecondsByUser.set(uid, (todaySecondsByUser.get(uid) || 0) + elapsed);
+      }
 
-    const members = users.map((u) => {
-      const uid = u._id.toString();
-      const session = activeByUser.get(uid) || null;
-      const activeElapsedSeconds = session
-        ? Math.max(0, Math.floor((now.getTime() - new Date(session.startedAt).getTime()) / 1000))
-        : 0;
+      const taskStatsByUser = new Map();
+      for (const t of allTasks) {
+        if (!t.assigneeId) continue;
+        const uid = t.assigneeId.toString();
+        const curr = taskStatsByUser.get(uid) || { total: 0, inProgress: 0, inReview: 0, blocked: 0, done: 0, points: 0 };
+        curr.total += 1;
+        curr.points += t.storyPoints || 0;
+        if (t.status === 'in_progress') curr.inProgress += 1;
+        if (t.status === 'in_review') curr.inReview += 1;
+        if (t.status === 'blocked') curr.blocked += 1;
+        if (t.status === 'done') curr.done += 1;
+        taskStatsByUser.set(uid, curr);
+      }
 
-      return {
-        ...u,
-        activeSession: session
-          ? {
-              ...session,
-              elapsedSeconds: activeElapsedSeconds,
-            }
-          : null,
-        todayLoggedMinutes: Math.round((todaySecondsByUser.get(uid) || 0) / 60),
-        taskStats: taskStatsByUser.get(uid) || {
-          total: 0,
-          inProgress: 0,
-          inReview: 0,
-          blocked: 0,
-          done: 0,
-          points: 0,
-        },
+      const members = users.map((u) => {
+        const uid = u._id.toString();
+        const session = activeByUser.get(uid) || null;
+        const activeElapsedSeconds = session
+          ? Math.max(0, Math.floor((now.getTime() - new Date(session.startedAt).getTime()) / 1000))
+          : 0;
+
+        return {
+          ...u,
+          activeSession: session
+            ? {
+                ...session,
+                elapsedSeconds: activeElapsedSeconds,
+              }
+            : null,
+          todayLoggedMinutes: Math.round((todaySecondsByUser.get(uid) || 0) / 60),
+          taskStats: taskStatsByUser.get(uid) || {
+            total: 0,
+            inProgress: 0,
+            inReview: 0,
+            blocked: 0,
+            done: 0,
+            points: 0,
+          },
+        };
+      });
+
+      const summary = {
+        totalMembers: members.length,
+        workingNowCount: members.filter((m) => ['deep_focus', 'active', 'in_review'].includes(m.presenceStatus)).length,
+        deepFocusCount: members.filter((m) => m.presenceStatus === 'deep_focus').length,
+        inReviewCount: members.filter((m) => m.presenceStatus === 'in_review').length,
+        blockedCount: members.filter((m) => m.presenceStatus === 'blocked').length,
+        idleCount: members.filter((m) => m.presenceStatus === 'idle' || m.presenceStatus === 'offline').length,
+        activeTimersCount: activeSessions.length,
+        openBlockersCount: blockedTasks.length,
+        totalTodayMinutes: members.reduce((sum, m) => sum + m.todayLoggedMinutes, 0),
       };
-    });
 
-    const summary = {
-      totalMembers: members.length,
-      workingNowCount: members.filter((m) => ['deep_focus', 'active', 'in_review'].includes(m.presenceStatus)).length,
-      deepFocusCount: members.filter((m) => m.presenceStatus === 'deep_focus').length,
-      inReviewCount: members.filter((m) => m.presenceStatus === 'in_review').length,
-      blockedCount: members.filter((m) => m.presenceStatus === 'blocked').length,
-      idleCount: members.filter((m) => m.presenceStatus === 'idle' || m.presenceStatus === 'offline').length,
-      activeTimersCount: activeSessions.length,
-      openBlockersCount: blockedTasks.length,
-      totalTodayMinutes: members.reduce((sum, m) => sum + m.todayLoggedMinutes, 0),
-    };
+      payload = {
+        serverTime: now.toISOString(),
+        summary,
+        members,
+        blockedTasks,
+      };
+      setCached(cacheKey, payload, 4000);
+    }
 
-    return res.json({
-      serverTime: now.toISOString(),
-      summary,
-      members,
-      blockedTasks,
-    });
+    return res.json(payload);
   } catch (err) {
     next(err);
   }
 });
 
 // GET /api/monitor/analytics — Sprint velocity, status breakdown & engineer workload
-router.get('/analytics', requireAuth, async (_req, res, next) => {
+router.get('/analytics', requireAuth, async (req, res, next) => {
   try {
+    const wsFilter = getWorkspaceFilter(req.user);
+    const cacheKey = wsCacheKey(req.user.workspaceId, 'monitor:analytics');
+    const cached = getCached(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
     const [tasks, users, activeSprint, totalSessionsCount] = await Promise.all([
-      Task.find({}).populate('projectId', 'key name color').lean(),
-      User.find({}).select('name role department avatarColor capacityHoursPerWeek').lean(),
-      Sprint.findOne({ status: 'active' }).lean(),
-      WorkSession.countDocuments({}),
+      Task.find(wsFilter).populate('projectId', 'key name color').lean(),
+      User.find(wsFilter).select('name role department avatarColor capacityHoursPerWeek').lean(),
+      Sprint.findOne({ ...wsFilter, status: 'active' }).lean(),
+      WorkSession.countDocuments(wsFilter),
     ]);
 
     const statusCounts = {
@@ -186,7 +204,7 @@ router.get('/analytics', requireAuth, async (_req, res, next) => {
       projectBreakdownMap.set(pKey, curr);
     }
 
-    return res.json({
+    const analyticsPayload = {
       activeSprint,
       totalTasks: tasks.length,
       totalPoints,
@@ -197,7 +215,9 @@ router.get('/analytics', requireAuth, async (_req, res, next) => {
       workload,
       burndown,
       projectBreakdown: Array.from(projectBreakdownMap.values()),
-    });
+    };
+    setCached(cacheKey, analyticsPayload, 6000);
+    return res.json(analyticsPayload);
   } catch (err) {
     next(err);
   }
@@ -241,7 +261,8 @@ router.post('/presence', requireAuth, async (req, res, next) => {
       summary: `switched ${updated.name}'s status to ${presenceStatus.replace('_', ' ')}${currentNote ? ` — "${currentNote}"` : ''}`,
     });
 
-    emitRealtime('monitor:update', { reason: 'presence_changed', userId: updated._id });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'presence_changed', userId: updated._id }, req.user.workspaceId);
     return res.json({ user: updated.toSafeJSON() });
   } catch (err) {
     next(err);
@@ -261,14 +282,18 @@ router.post('/nudge', requireAuth, requirePermission('monitor:nudge'), async (re
       return res.status(404).json({ error: 'Target team member not found' });
     }
 
-    emitRealtime('tl:nudge', {
-      fromName: req.user.name,
-      targetUserId: target._id.toString(),
-      targetName: target.name,
-      issueKey: issueKey || null,
-      message,
-      createdAt: new Date().toISOString(),
-    });
+    emitRealtime(
+      'tl:nudge',
+      {
+        fromName: req.user.name,
+        targetUserId: target._id.toString(),
+        targetName: target.name,
+        issueKey: issueKey || null,
+        message,
+        createdAt: new Date().toISOString(),
+      },
+      req.user.workspaceId
+    );
 
     await recordActivity({
       actor: req.user,

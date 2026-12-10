@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const projectSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     key: { type: String, required: true, unique: true, uppercase: true, trim: true, maxlength: 8 },
     name: { type: String, required: true, trim: true, maxlength: 100 },
     description: { type: String, default: '', trim: true },
@@ -13,5 +14,7 @@ const projectSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+projectSchema.index({ workspaceId: 1, status: 1 });
 
 export const Project = mongoose.model('Project', projectSchema);

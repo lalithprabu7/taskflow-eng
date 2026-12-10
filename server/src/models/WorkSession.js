@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const workSessionSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     taskId: { type: mongoose.Schema.Types.ObjectId, ref: 'Task', required: true },
     projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project', required: true },
@@ -21,5 +22,6 @@ const workSessionSchema = new mongoose.Schema(
 
 workSessionSchema.index({ userId: 1, isActive: 1 });
 workSessionSchema.index({ taskId: 1, startedAt: -1 });
+workSessionSchema.index({ workspaceId: 1, isActive: 1, startedAt: -1 });
 
 export const WorkSession = mongoose.model('WorkSession', workSessionSchema);

@@ -4,6 +4,7 @@ import {
   ArchitectTicketResponse,
   AuthVerifyResponse,
   BlockerTriageResponse,
+  DirectoryResponse,
   LiveMonitorData,
   PresenceStatus,
   Project,
@@ -17,6 +18,7 @@ import {
   Subtask,
   Task,
   User,
+  Workspace,
 } from '../types';
 
 const TOKEN_KEY = 'taskflow_jwt_token';
@@ -95,7 +97,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   // Auth
   login: (email: string, password: string) =>
-    request<{ token: string; user: User }>('/api/auth/login', {
+    request<{ token: string; user: User; workspace?: Workspace | null }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
@@ -107,8 +109,11 @@ export const api = {
     role?: string;
     title?: string;
     department?: string;
+    workspaceMode?: 'join' | 'create';
+    inviteCode?: string;
+    workspaceName?: string;
   }) =>
-    request<{ token: string; user: User }>('/api/auth/register', {
+    request<{ token: string; user: User; workspace?: Workspace | null }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -128,12 +133,28 @@ export const api = {
     }>('/api/auth/demo-accounts'),
 
   demoLogin: (email: string) =>
-    request<{ token: string; user: User }>('/api/auth/demo-login', {
+    request<{ token: string; user: User; workspace?: Workspace | null }>('/api/auth/demo-login', {
       method: 'POST',
       body: JSON.stringify({ email }),
     }),
 
-  me: () => request<{ user: User; authContext?: AuthVerifyResponse['authContext'] }>('/api/auth/me'),
+  me: () =>
+    request<{ user: User; workspace?: Workspace | null; authContext?: AuthVerifyResponse['authContext'] }>(
+      '/api/auth/me'
+    ),
+
+  updateProfile: (payload: {
+    name?: string;
+    title?: string;
+    department?: string;
+    skills?: string[];
+    capacityHoursPerWeek?: number;
+    avatarColor?: string;
+  }) =>
+    request<{ user: User }>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 
   verifyAuth: () => rawFetch('/api/auth/verify'),
 
@@ -158,16 +179,59 @@ export const api = {
       method: 'POST',
     }),
 
-  // Workspace bootstrap
+  // Workspace bootstrap & 100-user directory
   bootstrap: () =>
     request<{
       todayKey: string;
+      workspace?: Workspace | null;
       projects: Project[];
       sprints: Sprint[];
       users: User[];
       standups: StandupUpdate[];
       activities: ActivityLog[];
     }>('/api/workspace/bootstrap'),
+
+  getDirectory: (params?: { search?: string; department?: string; role?: string; page?: number; limit?: number }) => {
+    const clean: Record<string, string> = {};
+    if (params?.search) clean.search = params.search;
+    if (params?.department) clean.department = params.department;
+    if (params?.role) clean.role = params.role;
+    if (params?.page) clean.page = String(params.page);
+    if (params?.limit) clean.limit = String(params.limit);
+    const qs = Object.keys(clean).length ? `?${new URLSearchParams(clean).toString()}` : '';
+    return request<DirectoryResponse>(`/api/workspace/directory${qs}`);
+  },
+
+  updateMemberRole: (
+    id: string,
+    payload: { role?: User['role']; department?: string; capacityHoursPerWeek?: number }
+  ) =>
+    request<{ member: User }>(`/api/workspace/members/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  regenerateInvite: () =>
+    request<{ workspace: Workspace }>('/api/workspace/regenerate-invite', {
+      method: 'POST',
+    }),
+
+  simulateScale: (targetUsers = 100) =>
+    request<{ createdUsers: number; createdTasks: number; totalUsers: number; message?: string }>(
+      '/api/workspace/simulate-scale',
+      {
+        method: 'POST',
+        body: JSON.stringify({ targetUsers }),
+      }
+    ),
+
+  resetScale: () =>
+    request<{ removedUsers: number; removedTasks: number; totalUsers: number }>(
+      '/api/workspace/simulate-scale',
+      {
+        method: 'DELETE',
+      }
+    ),
 
   createStandup: (payload: {
     yesterday: string;

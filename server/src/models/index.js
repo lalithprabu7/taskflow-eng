@@ -1,3 +1,4 @@
+export { Workspace } from './Workspace.js';
 export { User } from './User.js';
 export { Project } from './Project.js';
 export { Sprint } from './Sprint.js';

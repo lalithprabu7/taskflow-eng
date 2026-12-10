@@ -9,6 +9,7 @@ import {
   Flame,
   GitBranch,
   Play,
+  Search,
   ShieldAlert,
   Sparkles,
   Users,
@@ -152,6 +153,8 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'working' | 'blocked' | 'idle'>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
+  const [memberSearch, setMemberSearch] = useState<string>('');
+  const [memberPage, setMemberPage] = useState<number>(1);
   const [feedFilter, setFeedFilter] = useState<'all' | 'timers' | 'blockers' | 'moves'>('all');
   const t = UI_COPY[lang];
 
@@ -171,14 +174,29 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
   const { summary, members, blockedTasks } = monitorData;
 
   const departments = Array.from(new Set(members.map((m) => m.department).filter(Boolean)));
+  const searchLower = memberSearch.trim().toLowerCase();
 
   const filteredMembers = members.filter((m) => {
     if (deptFilter !== 'all' && m.department !== deptFilter) return false;
-    if (filterMode === 'working') return ['deep_focus', 'active', 'in_review'].includes(m.presenceStatus);
-    if (filterMode === 'blocked') return m.presenceStatus === 'blocked';
-    if (filterMode === 'idle') return ['idle', 'offline'].includes(m.presenceStatus);
+    if (filterMode === 'working' && !['deep_focus', 'active', 'in_review'].includes(m.presenceStatus)) return false;
+    if (filterMode === 'blocked' && m.presenceStatus !== 'blocked') return false;
+    if (filterMode === 'idle' && !['idle', 'offline'].includes(m.presenceStatus)) return false;
+    if (searchLower) {
+      const hay = `${m.name} ${m.title || ''} ${m.department || ''} ${m.currentTask?.issueKey || ''} ${m.currentTask?.title || ''}`.toLowerCase();
+      if (!hay.includes(searchLower)) return false;
+    }
     return true;
   });
+
+  const MEMBERS_PER_PAGE = 12;
+  const totalMemberPages = Math.max(1, Math.ceil(filteredMembers.length / MEMBERS_PER_PAGE));
+  const safeMemberPage = Math.min(memberPage, totalMemberPages);
+  const paginatedMembers = filteredMembers.slice(
+    (safeMemberPage - 1) * MEMBERS_PER_PAGE,
+    safeMemberPage * MEMBERS_PER_PAGE
+  );
+  const visibleDockMembers = members.slice(0, 10);
+  const hiddenDockCount = Math.max(0, members.length - visibleDockMembers.length);
 
   const filteredActivities = activities.filter((act) => {
     if (feedFilter === 'timers') return act.action.includes('session');
@@ -310,10 +328,10 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
             </div>
           </div>
 
-          {/* Live Tamil Squad Quick Presence Dock */}
+          {/* Live Squad Quick Presence Dock (capped for 100-user scale) */}
           <div className="lg:col-span-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t lg:border-t-0 lg:border-l border-black/[0.06] dark:border-white/[0.08] pt-4 lg:pt-0 lg:pl-6">
             <div className="flex flex-wrap items-center gap-2">
-              {members.map((m) => {
+              {visibleDockMembers.map((m) => {
                 const meta = PRESENCE_META[m.presenceStatus] || PRESENCE_META.active;
                 return (
                   <button
@@ -336,6 +354,11 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
                   </button>
                 );
               })}
+              {hiddenDockCount > 0 && (
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-[#007AFF]/10 text-[#0071E3] dark:text-[#64D2FF] text-[11px] font-semibold border border-[#007AFF]/20">
+                  +{hiddenDockCount} more
+                </span>
+              )}
             </div>
 
             {/* Live Mini Pulse Sparkline */}
@@ -507,14 +530,34 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
               <span className="text-[12px] font-medium text-[#86868B]">({filteredMembers.length})</span>
             </div>
 
-            {/* iOS Segmented Filter + Squad Dropdown */}
+            {/* iOS Search + Segmented Filter + Squad Dropdown */}
             <div className="flex items-center gap-2 flex-wrap">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="monitor-member-search"
+                  name="memberSearch"
+                  type="search"
+                  aria-label="Search roster members"
+                  value={memberSearch}
+                  onChange={(e) => {
+                    setMemberSearch(e.target.value);
+                    setMemberPage(1);
+                  }}
+                  placeholder="Search engineer or ticket..."
+                  className="ios-input pl-8 pr-3 py-1.5 rounded-full text-[12px] w-44 sm:w-52"
+                />
+              </div>
+
               <select
                 id="monitor-dept-filter"
                 name="deptFilter"
                 aria-label="Filter squad department"
                 value={deptFilter}
-                onChange={(e) => setDeptFilter(e.target.value)}
+                onChange={(e) => {
+                  setDeptFilter(e.target.value);
+                  setMemberPage(1);
+                }}
                 className="px-3 py-1.5 rounded-full bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/[0.12] text-[12px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] shadow-2xs focus:outline-none cursor-pointer"
               >
                 <option value="all">All Squads</option>
@@ -537,7 +580,10 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setFilterMode(tab.id)}
+                  onClick={() => {
+                    setFilterMode(tab.id);
+                    setMemberPage(1);
+                  }}
                   className={`relative px-3.5 py-1 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
                     filterMode === tab.id
                       ? 'text-[#1D1D1F] dark:text-white font-semibold'
@@ -559,7 +605,7 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {filteredMembers.map((member) => {
+            {paginatedMembers.map((member) => {
               const pMeta = PRESENCE_META[member.presenceStatus] || PRESENCE_META.active;
               const task = member.currentTask;
               const prMeta = task?.prStatus ? PR_STATUS_META[task.prStatus] : null;
@@ -740,6 +786,36 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
               );
             })}
           </div>
+
+          {totalMemberPages > 1 && (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <span className="text-[12px] text-[#6E6E73] dark:text-[#A1A1A6]">
+                Showing {(safeMemberPage - 1) * MEMBERS_PER_PAGE + 1}–
+                {Math.min(safeMemberPage * MEMBERS_PER_PAGE, filteredMembers.length)} of {filteredMembers.length} engineers
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeMemberPage <= 1}
+                  onClick={() => setMemberPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-full text-[12px] font-medium bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/[0.12] disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="text-[12px] font-mono text-[#6E6E73] dark:text-[#A1A1A6]">
+                  {safeMemberPage}/{totalMemberPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeMemberPage >= totalMemberPages}
+                  onClick={() => setMemberPage((p) => Math.min(totalMemberPages, p + 1))}
+                  className="px-3 py-1.5 rounded-full text-[12px] font-medium bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/[0.12] disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Live Telemetry Activity Feed */}
@@ -815,6 +891,36 @@ export const TLLiveMonitor: React.FC<TLLiveMonitorProps> = ({
               );
             })}
           </div>
+
+          {totalMemberPages > 1 && (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <span className="text-[12px] text-[#6E6E73] dark:text-[#A1A1A6]">
+                Showing {(safeMemberPage - 1) * MEMBERS_PER_PAGE + 1}–
+                {Math.min(safeMemberPage * MEMBERS_PER_PAGE, filteredMembers.length)} of {filteredMembers.length} engineers
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeMemberPage <= 1}
+                  onClick={() => setMemberPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-full text-[12px] font-medium bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/[0.12] disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="text-[12px] font-mono text-[#6E6E73] dark:text-[#A1A1A6]">
+                  {safeMemberPage}/{totalMemberPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeMemberPage >= totalMemberPages}
+                  onClick={() => setMemberPage((p) => Math.min(totalMemberPages, p + 1))}
+                  className="px-3 py-1.5 rounded-full text-[12px] font-medium bg-white dark:bg-[#1C1C1E] border border-black/[0.08] dark:border-white/[0.12] disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -13,12 +13,13 @@ import {
   ShieldCheck,
   Sparkles,
   Timer,
+  Users,
 } from 'lucide-react';
-import { Project, User } from '../types';
+import { Project, User, Workspace } from '../types';
 import { getInitials, PRESENCE_META } from '../lib/format';
 import { AppLang, UI_COPY } from '../lib/i18n';
 
-export type NavTab = 'monitor' | 'board' | 'my_focus' | 'standups' | 'analytics' | 'copilot' | 'repos' | 'security';
+export type NavTab = 'monitor' | 'board' | 'my_focus' | 'standups' | 'analytics' | 'copilot' | 'repos' | 'team' | 'security';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -29,6 +30,8 @@ interface SidebarProps {
   selectedProjectId: string;
   onSelectProject: (projectId: string) => void;
   currentUser: User;
+  workspace?: Workspace | null;
+  onOpenSettings?: () => void;
   openBlockersCount: number;
   workingNowCount: number;
   lang: AppLang;
@@ -43,6 +46,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedProjectId,
   onSelectProject,
   currentUser,
+  workspace,
+  onOpenSettings,
   openBlockersCount,
   workingNowCount,
   lang,
@@ -83,6 +88,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: GitBranch,
       badge: `${projects.length}`,
       badgeColor: 'bg-[#007AFF]/10 text-[#0071E3] dark:text-[#0A84FF] border-[#007AFF]/20',
+    },
+    {
+      id: 'team',
+      label: t.nav.team,
+      icon: Users,
+      badge: workspace?.memberCount ? `${workspace.memberCount}` : 'ORG',
+      badgeColor: 'bg-[#34C759]/12 text-[#1B8A3A] dark:text-[#30D158] border-[#34C759]/25',
     },
     {
       id: 'security',
@@ -234,7 +246,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom Current User Presence Card */}
       <div className="p-3.5 border-t border-black/[0.06] dark:border-white/[0.08]">
-        <div className="ios-card flex items-center gap-2.5 p-2.5 rounded-[18px]">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Open profile & workspace settings"
+          className="ios-card w-full flex items-center gap-2.5 p-2.5 rounded-[18px] text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+        >
           <div className="relative shrink-0">
             <div
               className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-semibold text-white shadow-xs"
@@ -264,7 +281,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           )}
-        </div>
+        </button>
       </div>
     </motion.aside>
   );

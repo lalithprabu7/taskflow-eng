@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   Sparkles,
   Timer,
+  Users,
 } from 'lucide-react';
 import { api, getStoredToken, setStoredToken } from './lib/api';
 import { AppLang } from './lib/i18n';
@@ -30,6 +31,7 @@ import {
   TaskPriority,
   TaskStatus,
   User,
+  Workspace,
 } from './types';
 import { AuthScreen } from './components/AuthScreen';
 import { NavTab, Sidebar } from './components/Sidebar';
@@ -47,6 +49,8 @@ import { FocusTheatreModal } from './components/FocusTheatreModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { RepoTrackerView } from './components/RepoTrackerView';
 import { SecurityRbacView } from './components/SecurityRbacView';
+import { TeamDirectoryView } from './components/TeamDirectoryView';
+import { SettingsModal } from './components/SettingsModal';
 
 interface Toast {
   id: string;
@@ -97,6 +101,7 @@ export function App() {
   const [monitorData, setMonitorData] = useState<LiveMonitorData | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [brief, setBrief] = useState<SprintBriefResponse | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
 
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -105,6 +110,7 @@ export function App() {
   const [nudgeTarget, setNudgeTarget] = useState<MonitoredMember | null>(null);
   const [zenFocusOpen, setZenFocusOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const pushToast = useCallback((toast: Omit<Toast, 'id'>) => {
@@ -128,6 +134,7 @@ export function App() {
       setUsers(boot.users);
       setStandups(boot.standups);
       setActivities(boot.activities);
+      if (boot.workspace) setWorkspace(boot.workspace);
       setTasks(tasksRes.tasks);
       setMonitorData(liveRes);
       setAnalytics(analyticsRes);
@@ -153,6 +160,7 @@ export function App() {
       .me()
       .then((res) => {
         setCurrentUser(res.user);
+        if (res.workspace) setWorkspace(res.workspace);
         setActiveTab(res.user.role === 'team_lead' ? 'monitor' : 'board');
       })
       .catch(() => {
@@ -171,9 +179,18 @@ export function App() {
     if (!socket) {
       setSocketConnected(true);
       const pollId = setInterval(() => {
-        loadWorkspaceData();
-      }, 5000);
-      return () => clearInterval(pollId);
+        if (!document.hidden) {
+          loadWorkspaceData();
+        }
+      }, 12000);
+      const onVis = () => {
+        if (!document.hidden) loadWorkspaceData();
+      };
+      document.addEventListener('visibilitychange', onVis);
+      return () => {
+        clearInterval(pollId);
+        document.removeEventListener('visibilitychange', onVis);
+      };
     }
 
     const onConnect = () => setSocketConnected(true);
@@ -276,6 +293,7 @@ export function App() {
         setCreateTaskOpen(false);
         setZenFocusOpen(false);
         setShortcutsOpen(false);
+        setSettingsOpen(false);
         setNudgeTarget(null);
         setSelectedTask(null);
         return;
@@ -310,15 +328,18 @@ export function App() {
         setActiveTab('repos');
       } else if (e.key === '7') {
         setActiveTab('copilot');
+      } else if (e.key === '8') {
+        setActiveTab('team');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [currentUser]);
 
-  const handleAuthenticated = (token: string, user: User) => {
+  const handleAuthenticated = (token: string, user: User, ws?: Workspace | null) => {
     setStoredToken(token);
     setCurrentUser(user);
+    if (ws) setWorkspace(ws);
     setActiveTab(user.role === 'team_lead' ? 'monitor' : 'board');
   };
 
@@ -328,6 +349,7 @@ export function App() {
       disconnectSocket();
       setStoredToken(res.token);
       setCurrentUser(res.user);
+      if (res.workspace) setWorkspace(res.workspace);
       setActiveTab(res.user.role === 'team_lead' ? 'monitor' : 'board');
       pushToast({
         tone: 'info',
@@ -555,6 +577,8 @@ export function App() {
         selectedProjectId={selectedProjectId}
         onSelectProject={setSelectedProjectId}
         currentUser={currentUser}
+        workspace={workspace}
+        onOpenSettings={() => setSettingsOpen(true)}
         openBlockersCount={monitorData?.summary.openBlockersCount || 0}
         workingNowCount={monitorData?.summary.workingNowCount || 0}
         lang={lang}
@@ -582,6 +606,7 @@ export function App() {
           }}
           onOpenZenFocus={() => setZenFocusOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onChangePresence={handleChangePresence}
           onStopFocusTimer={handleStopFocus}
           onQuickSwitchRole={handleQuickSwitchRole}
@@ -694,6 +719,15 @@ export function App() {
                 />
               )}
 
+              {activeTab === 'team' && (
+                <TeamDirectoryView
+                  currentUser={currentUser}
+                  workspace={workspace}
+                  onWorkspaceUpdated={loadWorkspaceData}
+                  onNotify={pushToast}
+                />
+              )}
+
               {activeTab === 'security' && (
                 <SecurityRbacView currentUser={currentUser} onNotify={pushToast} />
               )}
@@ -756,6 +790,18 @@ export function App() {
         onClose={() => setShortcutsOpen(false)}
       />
 
+      <SettingsModal
+        open={settingsOpen}
+        currentUser={currentUser}
+        workspace={workspace}
+        onClose={() => setSettingsOpen(false)}
+        onProfileSaved={(updatedUser) => {
+          setCurrentUser(updatedUser);
+          loadWorkspaceData();
+        }}
+        onNotify={pushToast}
+      />
+
       {/* iOS Mobile Bottom Tab Bar */}
       <nav className="md:hidden fixed bottom-3 inset-x-3 z-40 ios-glass rounded-full px-2 py-1.5 flex items-center justify-around">
         {(
@@ -766,6 +812,7 @@ export function App() {
             { id: 'standups', label: 'Standup', icon: MessageSquareCode },
             { id: 'analytics', label: 'Stats', icon: BarChart3 },
             { id: 'copilot', label: 'Copilot', icon: Sparkles },
+            { id: 'team', label: 'Team', icon: Users },
             { id: 'repos', label: 'Repos', icon: GitBranch },
           ] as const
         ).map((item) => {

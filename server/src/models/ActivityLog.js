@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const activityLogSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     actorName: { type: String, required: true },
     actorRole: { type: String, default: 'engineer' },
@@ -18,6 +19,10 @@ const activityLogSchema = new mongoose.Schema(
         'comment_added',
         'standup_posted',
         'presence_changed',
+        'project_repo_linked',
+        'project_repo_updated',
+        'member_updated',
+        'workspace_scale_seeded',
       ],
       required: true,
     },
@@ -30,5 +35,6 @@ const activityLogSchema = new mongoose.Schema(
 );
 
 activityLogSchema.index({ createdAt: -1 });
+activityLogSchema.index({ workspaceId: 1, createdAt: -1 });
 
 export const ActivityLog = mongoose.model('ActivityLog', activityLogSchema);

@@ -20,6 +20,7 @@ const commentSchema = new mongoose.Schema(
 
 const taskSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     issueKey: { type: String, required: true, unique: true, uppercase: true, trim: true },
     title: { type: String, required: true, trim: true, maxlength: 200 },
     description: { type: String, default: '', trim: true },
@@ -66,5 +67,7 @@ const taskSchema = new mongoose.Schema(
 taskSchema.index({ projectId: 1, status: 1 });
 taskSchema.index({ assigneeId: 1, status: 1 });
 taskSchema.index({ sprintId: 1 });
+taskSchema.index({ workspaceId: 1, status: 1, updatedAt: -1 });
+taskSchema.index({ workspaceId: 1, isBlocked: 1 });
 
 export const Task = mongoose.model('Task', taskSchema);

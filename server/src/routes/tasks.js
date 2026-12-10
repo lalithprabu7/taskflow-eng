@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { Task, Project, Sprint, User, WorkSession } from '../models/index.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { emitRealtime, recordActivity } from '../utils/realtime.js';
+import { getWorkspaceFilter } from '../utils/workspaceScope.js';
+import { invalidateWorkspaceCache } from '../utils/cache.js';
 
 const router = express.Router();
 
@@ -28,7 +30,9 @@ const createTaskSchema = z.object({
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const { projectId, sprintId, assigneeId, status, priority, blocked, q } = req.query;
-    const filter = {};
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(250, Math.max(1, Number(req.query.limit) || 200));
+    const filter = { ...getWorkspaceFilter(req.user) };
 
     if (projectId && projectId !== 'all') filter.projectId = projectId;
     if (sprintId && sprintId !== 'all') filter.sprintId = sprintId;
@@ -44,15 +48,28 @@ router.get('/', requireAuth, async (req, res, next) => {
       ];
     }
 
-    const tasks = await Task.find(filter)
-      .populate('projectId', 'key name color')
-      .populate('sprintId', 'name status')
-      .populate('assigneeId', 'name email role title avatarColor presenceStatus')
-      .populate('reporterId', 'name email role')
-      .sort({ updatedAt: -1 })
-      .lean();
+    const [tasks, total] = await Promise.all([
+      Task.find(filter)
+        .populate('projectId', 'key name color')
+        .populate('sprintId', 'name status')
+        .populate('assigneeId', 'name email role title avatarColor presenceStatus')
+        .populate('reporterId', 'name email role')
+        .sort({ updatedAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Task.countDocuments(filter),
+    ]);
 
-    return res.json({ tasks });
+    return res.json({
+      tasks,
+      pagination: {
+        total,
+        page,
+        limit,
+        pages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -90,6 +107,7 @@ router.post('/', requireAuth, requirePermission('task:create'), async (req, res,
 
     const task = await Task.create({
       ...data,
+      workspaceId: req.user.workspaceId || project.workspaceId || null,
       issueKey,
       sprintId,
       reporterId: req.user._id,
@@ -118,8 +136,9 @@ router.post('/', requireAuth, requirePermission('task:create'), async (req, res,
       summary: `created ${issueKey}: ${task.title}`,
     });
 
-    emitRealtime('task:updated', { type: 'created', task: populated });
-    emitRealtime('monitor:update', { reason: 'task_created' });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('task:updated', { type: 'created', task: populated }, req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'task_created' }, req.user.workspaceId);
 
     return res.status(201).json({ task: populated });
   } catch (err) {
@@ -254,8 +273,9 @@ router.patch('/:id', requireAuth, requirePermission('task:update'), async (req, 
       });
     }
 
-    emitRealtime('task:updated', { type: 'updated', task: populated });
-    emitRealtime('monitor:update', { reason: 'task_updated' });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('task:updated', { type: 'updated', task: populated }, req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'task_updated' }, req.user.workspaceId);
 
     return res.json({ task: populated });
   } catch (err) {
@@ -299,7 +319,8 @@ router.post('/:id/comments', requireAuth, async (req, res, next) => {
       summary: `commented on ${task.issueKey}: "${body.slice(0, 80)}${body.length > 80 ? '…' : ''}"`,
     });
 
-    emitRealtime('task:updated', { type: 'commented', task: populated });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('task:updated', { type: 'commented', task: populated }, req.user.workspaceId);
     return res.status(201).json({ task: populated });
   } catch (err) {
     next(err);
@@ -309,7 +330,7 @@ router.post('/:id/comments', requireAuth, async (req, res, next) => {
 // DELETE /api/tasks/:id — Restricted via RBAC (task:delete)
 router.delete('/:id', requireAuth, requirePermission('task:delete'), async (req, res, next) => {
   try {
-    const task = await Task.findByIdAndDelete(req.params.id);
+    const task = await Task.findOneAndDelete({ _id: req.params.id, ...getWorkspaceFilter(req.user) });
     if (!task) {
       return res.status(404).json({ error: 'Task not found' });
     }
@@ -320,8 +341,9 @@ router.delete('/:id', requireAuth, requirePermission('task:delete'), async (req,
       { $set: { currentTask: null, activeSessionId: null, activeSessionStartedAt: null } }
     );
 
-    emitRealtime('task:updated', { type: 'deleted', taskId: req.params.id });
-    emitRealtime('monitor:update', { reason: 'task_deleted' });
+    invalidateWorkspaceCache(req.user.workspaceId);
+    emitRealtime('task:updated', { type: 'deleted', taskId: req.params.id }, req.user.workspaceId);
+    emitRealtime('monitor:update', { reason: 'task_deleted' }, req.user.workspaceId);
     return res.json({ deleted: true, id: req.params.id });
   } catch (err) {
     next(err);

@@ -6,6 +6,7 @@ const BCRYPT_SALT_ROUNDS = 12;
 
 const userSchema = new mongoose.Schema(
   {
+    workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', default: null },
     name: { type: String, required: true, trim: true, maxlength: 80 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true, select: false },
@@ -40,6 +41,8 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ role: 1, presenceStatus: 1 });
+userSchema.index({ workspaceId: 1, presenceStatus: 1, name: 1 });
+userSchema.index({ workspaceId: 1, department: 1 });
 
 // Automatically hash password with bcrypt if modified and not already hashed
 userSchema.pre('save', async function hashPasswordIfNeeded(next) {
